@@ -11,6 +11,7 @@ DB_PATH = "inventory.db"
 simulated_date = None
 
 def get_connection():
+    # implementation level helper
     # connects to the database
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -129,6 +130,7 @@ def edit_system_date(new_date_str, user_id):
     return {"success": True}
 
 def current_timestamp():
+    # implementation level helper
     # combines today()'s date with current time
     now_time = datetime.now().time()
     return datetime.combine(today(), now_time)
@@ -331,3 +333,85 @@ def get_product_list(search_term=None, sort_field=None, sort_direction="ASC"):
         return rows
 
     return products
+
+# Stage 4
+
+def product_exists(product_id):
+    # implementation level helper
+    # checks a product id is real before movements are written
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT 1 FROM products WHERE id = ?", (product_id,)
+    ).fetchone()
+    conn.close()
+    return row is not None
+
+def insert_stock_movement(conn, product_id, movement_type, signed_quantity, user_id):
+    # implementation level helper
+    # inserts one row into stock_movements on the connection its given and returns new movement id
+    cur = conn.execute(
+        """INSERT INTO stock_movements (product_id, type, quantity, user_id, date)
+        VALUES(?, ?, ?, ?, ?)""",
+        (product_id, movement_type, signed_quantity, user_id, str(today()))
+    )
+    return cur.lastrowid
+
+def get_stock_level(product_id):
+    conn = get_connection()
+    total = conn.execute(
+        "SELECT COALESCE(SUM(quantity), 0) FROM stock_movements WHERE product_id = ?",
+        (product_id,)
+    ).fetchone()[0]
+    conn.close()
+    return total
+
+def stock_adjustment(product_id, signed_quantity, reason, user_id):
+    if not product_exists(product_id):
+        return {"success": False, "error": "Not found"}
+
+    if signed_quantity == 0:
+        return {"success": False, "error": "Quantity cannot be zero"}
+
+    if get_stock_level(product_id) + signed_quantity < 0:
+        return {"success": False, "error": "Would result in negative stock"}
+
+    conn = get_connection()
+    movement_id = insert_stock_movement(conn, product_id, "ADJUSTMENT", signed_quantity, user_id)
+    conn.committ()
+    conn.close() 
+
+    record_stock_movement(user_id, movement_id, "ADJUSTMENT", signed_quantity)
+    return {"success": True, "movement_id": movement_id}
+
+def stock_wastage(product_id, quantity, user_id):
+    if not product_exists(product_id):
+        return {"success": False, "error": "Not found"}
+
+    if quantity <= 0:
+        return {"success": False, "error": "Quantity must be positive"}
+
+    if quantity > get_stock_level(product_id):
+        return {"success": False, "error": "Insufficient stock"}
+
+    conn = get_connection()
+    movement_id = insert_stock_movement(conn, product_id, "WASTAGE", -quantity, user_id)
+    conn.committ()
+    conn.close()
+
+    record_stock_movement(user_id, movement_id, "WASTAGE", -quantity)
+    return {"success": True, "movement_id": movement_id}
+
+def stock_return(product_id, quantity, user_id):
+    if not product_exists(product_id):
+         return {"success": False, "error": "Not found"}
+ 
+    if quantity <= 0:
+         return {"success": False, "error": "Quantity must be positive"}   
+
+    conn = get_connection()
+    movement_id = insert_stock_movement(conn, product_id, "RETURN", quantity, user_id)
+    conn.committ()
+    conn.close()
+
+    record_stock_movement(user_id, movement_id, "RETURN", quantity)
+    return {"success": True, "movement_id": movement_id}
